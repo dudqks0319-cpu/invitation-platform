@@ -348,13 +348,13 @@ export default function InvitationDetailScreen() {
               setMessage("");
               if (!draft) return;
 
-              void deleteDraft(draft.localId)
-                .then(async () => {
-                  if (configured && status === "authenticated" && user?.id && draft.serverId) {
-                    await deleteRemoteInvitation(draft.serverId, user.id);
-                  }
-                  setMessage("초대장을 삭제했습니다.");
-                })
+              void (async () => {
+                if (configured && status === "authenticated" && user?.id && draft.serverId) {
+                  await deleteRemoteInvitation(draft.serverId, user.id);
+                }
+                await deleteDraft(draft.localId);
+                setMessage("초대장을 삭제했습니다.");
+              })()
                 .catch((caught) => setError(caught instanceof Error ? caught.message : "삭제에 실패했습니다."));
             }}
             variant="outline"

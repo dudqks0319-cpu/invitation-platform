@@ -1,6 +1,8 @@
 {
   "framework": "nextjs",
-  "regions": ["icn1"],
+  "regions": [
+    "icn1"
+  ],
   "headers": [
     {
       "source": "/images/(.*)",
@@ -24,5 +26,10 @@
         }
       ]
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "codex/secure-publication-20261202": false
+    }
+  }
 }

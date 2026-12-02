@@ -179,6 +179,24 @@ async function uploadPendingPhoto(
   };
 }
 
+async function requestOwnedInvitation(userId: string, path: string, init: RequestInit) {
+  if (!supabase) throw new Error("서버 연결을 확인해 주세요.");
+  const { data } = await supabase.auth.getSession();
+  if (!data.session || data.session.user.id !== userId) {
+    throw new Error("다시 로그인해 주세요.");
+  }
+
+  const response = await fetch(`${getInviteHubBaseUrl()}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` }
+  });
+  const result = (await response.json().catch(() => null)) as { success?: boolean; message?: string; slug?: string } | null;
+  if (!response.ok || !result?.success) {
+    throw new Error(result?.message || "서버에서 초대장 변경을 확인하지 못했습니다.");
+  }
+  return result;
+}
+
 export async function saveDraftToSupabase(
   draft: MobileInvitationDraft,
   userId: string,
@@ -269,31 +287,46 @@ export async function saveDraftToSupabase(
     title: normalizedPayload.title || "결혼식 초대장",
     category: "wedding",
     template_id: normalizedPayload.templateId,
-    status,
     payload: {
       ...(draft.sourcePayload ?? {}),
       ...toLegacyInvitationPayload(normalizedPayload),
       mainImagePath,
       backgroundImagePath,
       galleryImagePaths
-    },
-    published_at: status === "published" ? new Date().toISOString() : null
+    }
   };
 
-  const query = draft.serverId
-    ? supabase.from("invitations").update(row).eq("id", draft.serverId).select().single()
-    : supabase.from("invitations").insert(row).select().single();
+  let serverId = draft.serverId;
+  if (!serverId || !draft.payload.isPublished) {
+    const query = serverId
+      ? supabase.from("invitations").update(row).eq("id", serverId).select("id").single()
+      : supabase.from("invitations").insert(row).select("id").single();
+    const { data, error } = await query;
+    if (error || !data) {
+      throw new Error(error?.message || "서버 저장에 실패했습니다.");
+    }
+    serverId = data.id as string;
+  }
 
-  const { data, error } = await query;
-  if (error || !data) {
-    throw new Error(error?.message || "서버 저장에 실패했습니다.");
+  let publishedSlug = slug;
+  if (status === "published") {
+    const published = await requestOwnedInvitation(userId, "/api/payments/free-publish", {
+      method: "POST",
+      body: JSON.stringify({
+        invitationId: serverId,
+        ...(draft.payload.isPublished ? { payload: row.payload } : {})
+      })
+    });
+    publishedSlug = published.slug ?? slug;
+  } else if (draft.payload.isPublished) {
+    throw new Error("이미 발행된 초대장은 초안으로 저장할 수 없습니다.");
   }
 
   return {
-    payload: normalizedPayload,
+    payload: { ...normalizedPayload, share: { ...normalizedPayload.share, slug: publishedSlug } },
     pendingPhotos: [],
-    publicUrl: getPublicInvitationUrl(slug),
-    serverId: data.id as string
+    publicUrl: getPublicInvitationUrl(publishedSlug),
+    serverId
   };
 }
 
@@ -574,13 +607,5 @@ export async function deleteRemoteInvitation(serverId: string, userId: string) {
     throw new Error("Supabase 환경 변수가 없어 서버 삭제를 할 수 없습니다.");
   }
 
-  const { error } = await supabase
-    .from("invitations")
-    .delete()
-    .eq("id", serverId)
-    .eq("user_id", userId);
-
-  if (error) {
-    throw new Error(error.message);
-  }
+  await requestOwnedInvitation(userId, `/api/invitations/${encodeURIComponent(serverId)}`, { method: "DELETE" });
 }

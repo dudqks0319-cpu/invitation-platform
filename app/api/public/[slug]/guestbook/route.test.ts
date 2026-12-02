@@ -47,6 +47,7 @@ function createAdminDouble(insertError: { message: string } | null = null) {
             eq() {
               return this;
             },
+            is() { return this; },
             async maybeSingle() {
               return {
                 data: {

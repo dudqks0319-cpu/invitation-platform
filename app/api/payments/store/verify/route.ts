@@ -1,4 +1,3 @@
-import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -7,15 +6,17 @@ import {
 } from "@/lib/env";
 import { verifyAppleTransaction } from "@/lib/payments/apple-store";
 import { verifyGooglePlayPurchase } from "@/lib/payments/google-play";
+import { consumeRateLimit } from "@/lib/rate-limit";
 import { getInvitationPricing } from "@/lib/payments/pricing";
 import {
   getStoreProviderReference,
   isAllowedStoreProductId,
   sanitizeStoreVerification
 } from "@/lib/payments/store-entitlements";
-import { buildPublishedInvitationAssetPayload } from "@/lib/invitation-assets";
+import { buildPublishedInvitationAssetPayload, getStoredInvitationAssetPaths, isOwnedInvitationAsset } from "@/lib/invitation-assets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { normalizeInvitationPayload } from "@/lib/supabase/invitation-payload";
+import { getRequestUser } from "@/lib/supabase/request-user";
+import { getMissingInvitationFields, tryNormalizeInvitationPayload } from "@/lib/supabase/invitation-payload";
 import { ensureJsonRequest, readJsonBody } from "@/lib/supabase/public-write";
 
 const storeVerifySchema = z.object({
@@ -28,47 +29,11 @@ const storeVerifySchema = z.object({
   environment: z.enum(["sandbox", "production"]).optional()
 });
 
-function getBearerToken(request: Request) {
-  const authorization = request.headers.get("authorization") ?? "";
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-  return match?.[1] ?? "";
-}
-
-async function getAuthenticatedUser(request: Request) {
-  const token = getBearerToken(request);
-
-  if (!token) {
-    return { user: null };
-  }
-
-  const authClient = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "",
-    {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false
-      }
-    }
-  );
-
-  const {
-    data: { user },
-    error
-  } = await authClient.auth.getUser(token);
-
-  if (error || !user) {
-    return { user: null };
-  }
-
-  return { user };
-}
-
 export async function POST(request: Request) {
   const admin = createSupabaseAdminClient();
-  const { user } = await getAuthenticatedUser(request);
+  const user = await getRequestUser(request);
 
-  if (!user) {
+  if (!user || user.is_anonymous) {
     return NextResponse.json({ success: false, message: "로그인이 필요합니다." }, { status: 401 });
   }
 
@@ -101,6 +66,7 @@ export async function POST(request: Request) {
     .select("*")
     .eq("id", body.invitationId)
     .eq("user_id", user.id)
+    .is("archived_at", null)
     .maybeSingle();
 
   if (invitationError || !invitation) {
@@ -111,7 +77,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: false, message: "초대장을 찾을 수 없습니다." }, { status: 404 });
   }
 
-  const normalizedPayload = normalizeInvitationPayload(invitation.payload);
+  if (invitation.status !== "draft" && invitation.status !== "published") {
+    return NextResponse.json({ success: false, message: "현재 상태에서는 구매로 발행할 수 없습니다." }, { status: 409 });
+  }
+
+  const normalizedPayload = tryNormalizeInvitationPayload(invitation.payload);
+  if (!normalizedPayload || getMissingInvitationFields(normalizedPayload).length > 0 ||
+    getStoredInvitationAssetPaths(normalizedPayload).some((path) => !isOwnedInvitationAsset(path, user.id))) {
+    return NextResponse.json({ success: false, message: "초대장 또는 사진 정보를 확인해 주세요." }, { status: 400 });
+  }
   const publishedPayload = buildPublishedInvitationAssetPayload(invitation.slug, normalizedPayload);
   const pricing = getInvitationPricing(normalizedPayload);
 
@@ -122,11 +96,21 @@ export async function POST(request: Request) {
     );
   }
 
+  if (body.provider === "apple_iap" && body.environment === "sandbox") {
+    return NextResponse.json({ success: false, message: "Sandbox 거래에는 운영 발행권이 부여되지 않습니다." }, { status: 409 });
+  }
+
+  for (const [key, limit] of [[`store_verify:user:${user.id}`, 10], ["store_verify:global", 120]] as const) {
+    const result = await consumeRateLimit({ admin, key, limit, windowMs: 60_000 });
+    if (!result.ok) return NextResponse.json({ success: false, message: "요청 한도를 확인하지 못했습니다." }, { status: 503 });
+    if (!result.allowed) return NextResponse.json({ success: false, message: "잠시 후 다시 시도해 주세요." }, { status: 429 });
+  }
+
   let verification: Record<string, unknown>;
 
   if (body.provider === "apple_iap") {
-    if (!body.transactionId && !body.receiptData) {
-      return NextResponse.json({ success: false, message: "Apple 결제 검증에는 transactionId 또는 receiptData가 필요합니다." }, { status: 400 });
+    if (!body.transactionId) {
+      return NextResponse.json({ success: false, message: "Apple 거래 ID가 필요합니다." }, { status: 400 });
     }
 
     if (!isAppleStoreVerificationEnabled()) {
@@ -135,13 +119,12 @@ export async function POST(request: Request) {
 
     try {
       verification = await verifyAppleTransaction({
-        transactionId: body.transactionId ?? "",
-        productId: body.productId,
-        environment: body.environment
+        transactionId: body.transactionId,
+        productId: body.productId
       }) as Record<string, unknown>;
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { success: false, message: error instanceof Error ? error.message : "Apple 영수증 검증에 실패했습니다." },
+        { success: false, message: "Apple 운영 거래를 확인하지 못했습니다." },
         { status: 400 }
       );
     }
@@ -159,87 +142,46 @@ export async function POST(request: Request) {
         productId: body.productId,
         purchaseToken: body.purchaseToken
       }) as Record<string, unknown>;
-    } catch (error) {
+    } catch {
       return NextResponse.json(
-        { success: false, message: error instanceof Error ? error.message : "Google Play 영수증 검증에 실패했습니다." },
+        { success: false, message: "Google Play 운영 거래를 확인하지 못했습니다." },
         { status: 400 }
       );
     }
   }
 
-  const sanitizedVerification = sanitizeStoreVerification(body.provider, verification);
+  if (verification.environment !== "production") {
+    return NextResponse.json({ success: false, message: "운영 거래만 발행권을 받을 수 있습니다." }, { status: 409 });
+  }
+
+  const sanitizedVerification = { ...sanitizeStoreVerification(body.provider, verification), environment: "production" };
   const providerReference = getStoreProviderReference(body.provider, verification);
-  const buyerName =
-    (typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name) ||
-    user.email ||
-    "앱 사용자";
-  const providerOrderId = `${body.provider}:${providerReference || body.productId}`;
-
-  const { data: existingPayment } = await admin
-    .from("payments")
-    .select("*")
-    .eq("provider_order_id", providerOrderId)
-    .maybeSingle();
-
-  if (
-    existingPayment &&
-    (existingPayment.user_id !== user.id || existingPayment.invitation_id !== invitation.id)
-  ) {
-    return NextResponse.json({ success: false, message: "이미 다른 발행에 사용된 스토어 결제입니다." }, { status: 409 });
+  if (!providerReference) {
+    return NextResponse.json({ success: false, message: "거래 식별 정보를 확인하지 못했습니다." }, { status: 400 });
   }
 
-  const payment = existingPayment
-    ? existingPayment
-    : (
-        await admin
-          .from("payments")
-          .insert({
-            invitation_id: invitation.id,
-            user_id: user.id,
-            provider: body.provider,
-            status: "paid",
-            amount: pricing.amount,
-            currency: "KRW",
-            buyer_name: buyerName,
-            buyer_email: user.email || "unknown@invitehub.local",
-            buyer_phone: user.phone || "",
-            provider_tid: providerReference || null,
-            provider_order_id: providerOrderId,
-            ready_payload: sanitizedVerification,
-            approved_at: new Date().toISOString()
-          })
-          .select()
-          .single()
-      ).data;
-
-  if (!payment) {
-    return NextResponse.json({ success: false, message: "스토어 결제 기록을 저장하지 못했습니다." }, { status: 500 });
-  }
-
-  await admin.from("payment_audit_logs").insert({
-    payment_id: payment.id,
-    action: "approve",
-    request_payload: {
-      invitationId: invitation.id,
-      provider: body.provider,
-      productId: body.productId
-    },
-    response_payload: sanitizedVerification
+  const { data: status, error: publishError } = await admin.rpc("publish_verified_store_invitation", {
+    p_invitation_id: invitation.id,
+    p_user_id: user.id,
+    p_updated_at: invitation.updated_at,
+    p_provider: body.provider,
+    p_order_id: `${body.provider}:${providerReference}`,
+    p_provider_reference: providerReference,
+    p_amount: pricing.amount,
+    p_buyer_name: (typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name) || user.email || "앱 사용자",
+    p_buyer_email: user.email || "unknown@invitehub.local",
+    p_buyer_phone: user.phone || "",
+    p_verification: sanitizedVerification,
+    p_published_payload: publishedPayload,
+    p_paid_snapshot: normalizedPayload
   });
 
-  const { error: updateError } = await admin
-    .from("invitations")
-    .update({
-      payload: publishedPayload,
-      status: "published",
-      published_at: new Date().toISOString(),
-      repurchase_required: false,
-      paid_payload_snapshot: normalizedPayload
-    })
-    .eq("id", invitation.id);
+  if (publishError) {
+    return NextResponse.json({ success: false, message: "결제와 발행을 처리하지 못했습니다." }, { status: 500 });
+  }
 
-  if (updateError) {
-    return NextResponse.json({ success: false, message: "스토어 결제 후 초대장을 발행하지 못했습니다." }, { status: 500 });
+  if (status !== "published") {
+    return NextResponse.json({ success: false, message: "초대장 또는 거래 상태가 변경되어 발행하지 못했습니다." }, { status: 409 });
   }
 
   return NextResponse.json({

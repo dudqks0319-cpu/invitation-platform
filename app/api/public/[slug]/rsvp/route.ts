@@ -78,6 +78,8 @@ export async function POST(
     .select("id, status")
     .eq("slug", slug)
     .eq("status", "published")
+    .eq("publication_environment", "production")
+    .is("archived_at", null)
     .maybeSingle();
 
   if (invitationError || !invitation) {

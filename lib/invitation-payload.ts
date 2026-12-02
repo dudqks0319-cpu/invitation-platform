@@ -196,7 +196,9 @@ export function formatEventDateTime(value: string) {
     return "날짜와 시간을 입력해 주세요.";
   }
 
-  const date = new Date(value);
+  // The datetime-local editor stores the event's Korean clock time without an offset.
+  const localDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(value);
+  const date = new Date(localDateTime ? `${value}+09:00` : value);
 
   if (Number.isNaN(date.getTime())) {
     return "날짜 형식을 다시 확인해 주세요.";

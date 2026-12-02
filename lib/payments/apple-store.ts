@@ -1,7 +1,6 @@
 import { createPrivateKey, createSign } from "crypto";
 import { env } from "@/lib/env";
 
-type AppleEnvironment = "sandbox" | "production";
 
 type AppleTransactionPayload = {
   transactionId?: string;
@@ -9,6 +8,7 @@ type AppleTransactionPayload = {
   productId?: string;
   bundleId?: string;
   environment?: string;
+  revocationDate?: number;
   [key: string]: unknown;
 };
 
@@ -65,72 +65,41 @@ export function decodeAppleSignedPayload(signedPayload: string): AppleTransactio
   return JSON.parse(Buffer.from(`${normalized}${padding}`, "base64").toString("utf8")) as AppleTransactionPayload;
 }
 
-async function requestAppleTransaction(transactionId: string, environment: AppleEnvironment) {
-  const token = createAppleStoreServerJwt();
-  const baseUrl =
-    environment === "sandbox"
-      ? "https://api.storekit-sandbox.itunes.apple.com"
-      : "https://api.storekit.itunes.apple.com";
-
-  const response = await fetch(`${baseUrl}/inApps/v1/transactions/${transactionId}`, {
-    headers: {
-      Authorization: `Bearer ${token}`
-    },
-    cache: "no-store"
-  });
-
-  const json = (await response.json().catch(() => ({}))) as {
-    signedTransactionInfo?: string;
-    errorMessage?: string;
-  };
-
-  return {
-    ok: response.ok,
-    status: response.status,
-    json
-  };
-}
-
-export async function verifyAppleTransaction(options: {
-  transactionId: string;
-  productId: string;
-  environment?: AppleEnvironment;
-}) {
-  const attempts = options.environment ? [options.environment] : (["sandbox", "production"] as AppleEnvironment[]);
-  let lastError = "Apple transaction 조회에 실패했습니다.";
-
-  for (const environment of attempts) {
-    const result = await requestAppleTransaction(options.transactionId, environment);
-
-    if (!result.ok) {
-      lastError = result.json.errorMessage || `Apple transaction 조회 실패 (${result.status})`;
-      continue;
-    }
-
-    if (!result.json.signedTransactionInfo) {
-      lastError = "Apple transaction 응답에 signedTransactionInfo가 없습니다.";
-      continue;
-    }
-
-    const payload = decodeAppleSignedPayload(result.json.signedTransactionInfo);
-
-    if (payload.productId !== options.productId) {
-      throw new Error("Apple transaction의 상품 ID가 요청과 일치하지 않습니다.");
-    }
-
-    if (payload.bundleId !== env.appleBundleId) {
-      throw new Error("Apple transaction의 bundle id가 서버 설정과 일치하지 않습니다.");
-    }
-
-    return {
-      environment,
-      productId: payload.productId ?? options.productId,
-      transactionId: String(payload.transactionId ?? options.transactionId),
-      originalTransactionId: payload.originalTransactionId ? String(payload.originalTransactionId) : null,
-      bundleId: String(payload.bundleId ?? env.appleBundleId),
-      payload
-    };
+export async function verifyAppleTransaction(options: { transactionId: string; productId: string }) {
+  if (!/^\d{1,32}$/.test(options.transactionId)) {
+    throw new Error("Apple 거래 ID가 올바르지 않습니다.");
   }
 
-  throw new Error(lastError);
+  // Only decode the response from Apple's authenticated production API over TLS.
+  const endpoint = `https://api.storekit.apple.com/inApps/v1/transactions/${options.transactionId}`;
+  const response = await fetch(endpoint, {
+    headers: { Authorization: `Bearer ${createAppleStoreServerJwt()}` },
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000)
+  });
+
+  const data = (await response.json().catch(() => null)) as { signedTransactionInfo?: string } | null;
+  if (!response.ok || !data?.signedTransactionInfo) {
+    throw new Error("Apple 운영 거래 조회에 실패했습니다.");
+  }
+
+  const payload = decodeAppleSignedPayload(data.signedTransactionInfo);
+  if (
+    payload.environment !== "Production" ||
+    payload.transactionId !== options.transactionId ||
+    payload.productId !== options.productId ||
+    payload.bundleId !== env.appleBundleId ||
+    payload.revocationDate != null
+  ) {
+    throw new Error("Apple 운영 거래가 발행 조건과 일치하지 않습니다.");
+  }
+
+  return {
+    environment: "production" as const,
+    productId: payload.productId,
+    transactionId: payload.transactionId,
+    originalTransactionId: payload.originalTransactionId ?? null,
+    bundleId: payload.bundleId
+  };
 }

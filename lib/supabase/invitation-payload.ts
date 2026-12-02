@@ -73,3 +73,26 @@ export function normalizeInvitationPayload(input: unknown) {
       : []
   });
 }
+
+
+export function tryNormalizeInvitationPayload(input: unknown) {
+  try {
+    return normalizeInvitationPayload(input);
+  } catch (error) {
+    if (error instanceof z.ZodError) return null;
+    throw error;
+  }
+}
+
+export function getMissingInvitationFields(payload: Pick<SafeInvitationPayload,
+  "title" | "eventDateTime" | "venueName" | "venueAddress" | "groomName" | "brideName"
+>) {
+  return [
+    !payload.title.trim() ? "초대장 제목" : null,
+    !payload.eventDateTime.trim() ? "행사 일시" : null,
+    !payload.venueName.trim() ? "예식장 이름" : null,
+    !payload.venueAddress.trim() ? "예식장 주소" : null,
+    !payload.groomName.trim() ? "신랑 이름" : null,
+    !payload.brideName.trim() ? "신부 이름" : null
+  ].filter((field): field is string => field !== null);
+}

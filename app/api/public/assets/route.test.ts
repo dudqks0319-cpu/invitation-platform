@@ -10,7 +10,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 
 import { GET } from "@/app/api/public/assets/route";
 
-function createAdminDouble() {
+function createAdminDouble(ownerId = "user-1") {
   return {
     from(table: string) {
       if (table !== "invitations") {
@@ -24,9 +24,11 @@ function createAdminDouble() {
         eq() {
           return this;
         },
+        is() { return this; },
         async maybeSingle() {
           return {
             data: {
+              user_id: ownerId,
               payload: {
                 mainImagePath: "user-1/main.jpg"
               }
@@ -66,5 +68,10 @@ describe("GET /api/public/assets", () => {
 
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toBe("https://storage.example.com/signed");
+  });
+  it("refuses to sign a different owner's storage path", async () => {
+    createSupabaseAdminClientMock.mockReturnValue(createAdminDouble("user-2"));
+    const response = await GET(new Request("https://invitehub.test/api/public/assets?slug=invite-123&path=user-1/main.jpg"));
+    expect(response.status).toBe(404);
   });
 });
