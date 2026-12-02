@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   getStoredInvitationAssetPaths,
+  isOwnedInvitationAsset,
   INVITATION_ASSET_BUCKET
 } from "@/lib/invitation-assets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -18,9 +19,11 @@ export async function GET(request: Request) {
 
   const { data: invitation, error } = await admin
     .from("invitations")
-    .select("payload")
+    .select("payload, user_id")
     .eq("slug", slug)
     .eq("status", "published")
+    .eq("publication_environment", "production")
+    .is("archived_at", null)
     .maybeSingle();
 
   if (error || !invitation) {
@@ -30,7 +33,7 @@ export async function GET(request: Request) {
   const payload = normalizeInvitationPayload(invitation.payload);
   const allowedPaths = getStoredInvitationAssetPaths(payload);
 
-  if (!allowedPaths.includes(path)) {
+  if (!allowedPaths.includes(path) || !isOwnedInvitationAsset(path, invitation.user_id)) {
     return NextResponse.json({ success: false, message: "허용되지 않은 자산입니다." }, { status: 404 });
   }
 

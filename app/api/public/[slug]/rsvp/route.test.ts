@@ -55,6 +55,7 @@ function createAdminDouble(options?: {
             eq() {
               return this;
             },
+            is() { return this; },
             async maybeSingle() {
               return {
                 data: {

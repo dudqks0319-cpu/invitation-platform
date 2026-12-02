@@ -42,3 +42,9 @@ export function buildPublishedInvitationAssetPayload<T extends StoredInvitationA
 
   return nextPayload as T;
 }
+
+export function isOwnedInvitationAsset(path: string, ownerId: string) {
+  const segments = path.split("/");
+  return segments.length >= 2 && segments[0] === ownerId &&
+    segments.every((segment) => segment !== "" && segment !== "." && segment !== ".." && !/[\\%]/.test(segment));
+}

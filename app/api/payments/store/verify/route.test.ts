@@ -1,411 +1,142 @@
-import { vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const {
-  createClientMock,
-  createSupabaseAdminClientMock,
-  isAppleStoreVerificationEnabledMock,
-  isGooglePlayVerificationEnabledMock,
-  verifyAppleTransactionMock,
-  verifyGooglePlayPurchaseMock
-} = vi.hoisted(() => ({
-  createClientMock: vi.fn(),
-  createSupabaseAdminClientMock: vi.fn(),
-  isAppleStoreVerificationEnabledMock: vi.fn(),
-  isGooglePlayVerificationEnabledMock: vi.fn(),
-  verifyAppleTransactionMock: vi.fn(),
-  verifyGooglePlayPurchaseMock: vi.fn()
+const { getRequestUser, getAdmin, verifyApple, verifyGoogle, consumeRateLimit } = vi.hoisted(() => ({
+  getRequestUser: vi.fn(),
+  getAdmin: vi.fn(),
+  verifyApple: vi.fn(),
+  verifyGoogle: vi.fn(),
+  consumeRateLimit: vi.fn()
 }));
-
-vi.mock("@supabase/supabase-js", () => ({
-  createClient: createClientMock
-}));
-
-vi.mock("@/lib/supabase/admin", () => ({
-  createSupabaseAdminClient: createSupabaseAdminClientMock
-}));
-
+vi.mock("@/lib/supabase/request-user", () => ({ getRequestUser }));
+vi.mock("@/lib/supabase/admin", () => ({ createSupabaseAdminClient: getAdmin }));
+vi.mock("@/lib/payments/apple-store", () => ({ verifyAppleTransaction: verifyApple }));
+vi.mock("@/lib/payments/google-play", () => ({ verifyGooglePlayPurchase: verifyGoogle }));
+vi.mock("@/lib/rate-limit", () => ({ consumeRateLimit }));
 vi.mock("@/lib/env", () => ({
-  isAppleStoreVerificationEnabled: isAppleStoreVerificationEnabledMock,
-  isGooglePlayVerificationEnabled: isGooglePlayVerificationEnabledMock
-}));
-
-vi.mock("@/lib/payments/apple-store", () => ({
-  verifyAppleTransaction: verifyAppleTransactionMock
-}));
-
-vi.mock("@/lib/payments/google-play", () => ({
-  verifyGooglePlayPurchase: verifyGooglePlayPurchaseMock
+  isAppleStoreVerificationEnabled: () => true,
+  isGooglePlayVerificationEnabled: () => true
 }));
 
 import { POST } from "@/app/api/payments/store/verify/route";
 
-function createRequest(body: Record<string, unknown>, accessToken = "access-token") {
+const validPayload = {
+  title: "Wedding", eventDateTime: "2026-12-23", venueName: "Hall", venueAddress: "Seoul",
+  groomName: "Groom", brideName: "Bride"
+};
+
+function request(patch: Record<string, unknown> = {}, json = true) {
   return new Request("https://invitehub.test/api/payments/store/verify", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {})
-    },
-    body: JSON.stringify(body)
+    headers: { "Content-Type": json ? "application/json" : "text/plain" },
+    body: JSON.stringify({
+      provider: "apple_iap", productId: "publish.credit.ios", invitationId: "fixture-invitation",
+      transactionId: "200000000000001", ...patch
+    })
   });
 }
 
-function createTextRequest(accessToken = "access-token") {
-  return new Request("https://invitehub.test/api/payments/store/verify", {
-    method: "POST",
-    headers: {
-      "Content-Type": "text/plain",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {})
+function useInvitation(options: { owner?: string; photo?: string; result?: string } = {}) {
+  const userId = options.owner ?? "owner";
+  const photo = options.photo ?? "owner/main.jpg";
+  const eqValues = new Map<string, string>();
+  const read = {
+    select: () => read,
+    eq: (key: string, value: string) => {
+      eqValues.set(key, value);
+      return read;
     },
-    body: "not-json"
-  });
+    is: () => read,
+    maybeSingle: async () => ({
+      data: eqValues.get("user_id") !== userId ? null : {
+        user_id: userId,
+        id: "fixture-invitation",
+        slug: "fixture-slug",
+        status: "draft",
+        updated_at: "2026-12-02T00:00:00Z",
+        payload: { ...validPayload, mainImagePath: photo }
+      },
+      error: null
+    })
+  };
+  const rpc = vi.fn(async () => ({ data: options.result ?? "published", error: null }));
+  getAdmin.mockReturnValue({ from: () => read, rpc });
+  return rpc;
 }
 
-function createAuthClient(userId: string | null) {
-  return {
-    auth: {
-      async getUser(token: string) {
-        if (!token || !userId) {
-          return { data: { user: null }, error: new Error("invalid session") };
-        }
-
-        return {
-          data: {
-            user: {
-              id: userId,
-              email: `${userId}@invitehub.test`
-            }
-          },
-          error: null
-        };
-      }
-    }
-  };
-}
-
-function createAdminDouble(options?: {
-  existingPayment?: boolean;
-  invitationUserId?: string;
-  pricey?: boolean;
-}) {
-  const state = {
-    paymentInserts: [] as Array<Record<string, unknown>>,
-    invitationUpdates: [] as Array<Record<string, unknown>>,
-    auditInserts: [] as Array<Record<string, unknown>>
-  };
-
-  const invitationUserId = options?.invitationUserId ?? "user-1";
-  const pricey = options?.pricey ?? true;
-  const existingPayment = options?.existingPayment ?? false;
-
-  const client = {
-    from(table: string) {
-      if (table === "invitations") {
-        const filters = new Map<string, unknown>();
-
-        return {
-          select() {
-            return this;
-          },
-          eq(column: string, value: unknown) {
-            filters.set(column, value);
-            return this;
-          },
-          async maybeSingle() {
-            if (
-              (filters.has("id") && filters.get("id") !== "invitation-1") ||
-              (filters.has("user_id") && filters.get("user_id") !== invitationUserId)
-            ) {
-              return {
-                data: null,
-                error: null
-              };
-            }
-
-            return {
-              data: {
-                id: "invitation-1",
-                slug: "invite-123",
-                title: "초대장",
-                user_id: invitationUserId,
-                payload: pricey
-                  ? { mainImageUrl: "https://example.com/main.jpg" }
-                  : {},
-                status: "draft"
-              },
-              error: null
-            };
-          },
-          update(payload: Record<string, unknown>) {
-            state.invitationUpdates.push(payload);
-            return {
-              eq() {
-                return Promise.resolve({ error: null });
-              }
-            };
-          }
-        };
-      }
-
-      if (table === "payments") {
-        const filters = new Map<string, unknown>();
-
-        return {
-          select() {
-            return this;
-          },
-          eq(column: string, value: unknown) {
-            filters.set(column, value);
-            return this;
-          },
-          async maybeSingle() {
-            if (existingPayment && filters.get("provider_order_id") === "apple_iap:tx-1") {
-              return {
-                data: {
-                  id: "payment-existing",
-                  invitation_id: "invitation-1",
-                  user_id: invitationUserId,
-                  provider_order_id: "apple_iap:tx-1"
-                },
-                error: null
-              };
-            }
-
-            return {
-              data: null,
-              error: null
-            };
-          },
-          insert(payload: Record<string, unknown>) {
-            state.paymentInserts.push(payload);
-            return {
-              select() {
-                return this;
-              },
-              async single() {
-                return {
-                  data: {
-                    id: "payment-1",
-                    ...payload
-                  },
-                  error: null
-                };
-              }
-            };
-          }
-        };
-      }
-
-      if (table === "payment_audit_logs") {
-        return {
-          insert(payload: Record<string, unknown>) {
-            state.auditInserts.push(payload);
-            return Promise.resolve({ error: null });
-          }
-        };
-      }
-
-      throw new Error(`Unexpected table: ${table}`);
-    }
-  };
-
-  return {
-    client,
-    state
-  };
-}
-
-describe("POST /api/payments/store/verify", () => {
+describe("store verification trusts only the production provider and server publication operation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    createClientMock.mockReturnValue(createAuthClient("user-1"));
-    isAppleStoreVerificationEnabledMock.mockReturnValue(false);
-    isGooglePlayVerificationEnabledMock.mockReturnValue(false);
-    verifyAppleTransactionMock.mockResolvedValue({
-      transactionId: "tx-1",
-      productId: "publish.credit.ios"
-    });
-    verifyGooglePlayPurchaseMock.mockResolvedValue({
-      orderId: "order-1",
-      purchaseToken: "purchase-token",
-      productId: "publish.credit.android",
-      purchaseState: 0
+    getRequestUser.mockResolvedValue({ id: "owner", email: "owner@example.invalid" });
+    consumeRateLimit.mockResolvedValue({ ok: true, allowed: true });
+    verifyApple.mockResolvedValue({
+      environment: "production", productId: "publish.credit.ios", transactionId: "200000000000001"
     });
   });
 
-  it("requires an access token", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(createAdminDouble().client);
-
-    const response = await POST(
-      createRequest(
-        {
-          invitationId: "invitation-1",
-          provider: "apple_iap",
-          productId: "publish.credit.ios",
-          transactionId: "tx-1"
-        },
-        ""
-      )
-    );
-
-    expect(response.status).toBe(401);
+  it("requires a verified non-guest user", async () => {
+    getRequestUser.mockResolvedValue({ id: "owner", is_anonymous: true });
+    expect((await POST(request())).status).toBe(401);
+    expect(verifyApple).not.toHaveBeenCalled();
   });
 
-  it("publishes the invitation after a verified apple purchase", async () => {
-    const admin = createAdminDouble();
-    createSupabaseAdminClientMock.mockReturnValue(admin.client);
-    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "apple_iap",
-        productId: "publish.credit.ios",
-        transactionId: "tx-1",
-        environment: "sandbox"
-      })
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(verifyAppleTransactionMock).toHaveBeenCalledWith({
-      transactionId: "tx-1",
-      productId: "publish.credit.ios",
-      environment: "sandbox"
+  it("passes the owner, draft revision, and production result to the server-only database operation", async () => {
+    const rpc = useInvitation();
+    expect((await POST(request())).status).toBe(200);
+    expect(verifyApple).toHaveBeenCalledWith({
+      productId: "publish.credit.ios", transactionId: "200000000000001"
     });
-    expect(admin.state.paymentInserts).toHaveLength(1);
-    expect(admin.state.paymentInserts[0]?.provider_order_id).toBe("apple_iap:tx-1");
-    expect(admin.state.paymentInserts[0]?.ready_payload).toEqual({
-      bundleId: null,
-      environment: null,
-      originalTransactionId: null,
-      productId: "publish.credit.ios",
-      transactionId: "tx-1"
-    });
-    expect(admin.state.auditInserts[0]?.response_payload).toEqual({
-      bundleId: null,
-      environment: null,
-      originalTransactionId: null,
-      productId: "publish.credit.ios",
-      transactionId: "tx-1"
-    });
-    expect(admin.state.invitationUpdates).toContainEqual(
-      expect.objectContaining({
-        status: "published",
-        repurchase_required: false
-      })
-    );
-    expect(payload).toEqual(
-      expect.objectContaining({
-        success: true,
-        invitationId: "invitation-1",
-        slug: "invite-123"
-      })
-    );
+    expect(rpc).toHaveBeenCalledWith("publish_verified_store_invitation", expect.objectContaining({
+      p_user_id: "owner",
+      p_invitation_id: "fixture-invitation",
+      p_updated_at: "2026-12-02T00:00:00Z",
+      p_order_id: "apple_iap:200000000000001",
+      p_verification: expect.objectContaining({ environment: "production" })
+    }));
   });
 
-  it("rejects verification when the invitation does not belong to the caller", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(
-      createAdminDouble({ invitationUserId: "someone-else" }).client
-    );
-    isGooglePlayVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "google_play",
-        productId: "publish.credit.android",
-        purchaseToken: "purchase-token"
-      })
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(404);
-    expect(payload.message).toContain("초대장");
+  it("rejects the Sandbox request before lookup or database writes", async () => {
+    const rpc = useInvitation();
+    expect((await POST(request({ environment: "sandbox" }))).status).toBe(409);
+    expect(verifyApple).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("blocks store publish when the invitation is already free", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(
-      createAdminDouble({ pricey: false }).client
-    );
-    isGooglePlayVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "google_play",
-        productId: "publish.credit.android",
-        purchaseToken: "purchase-token"
-      })
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(409);
-    expect(payload.message).toContain("무료");
+  it("refuses a non-production provider result even when the request said production", async () => {
+    const rpc = useInvitation();
+    verifyApple.mockResolvedValue({ environment: "sandbox" });
+    expect((await POST(request({ environment: "production" }))).status).toBe(409);
+    expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("rejects unapproved product ids before verification completes", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(createAdminDouble().client);
-    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "apple_iap",
-        productId: "unexpected.product",
-        transactionId: "tx-1"
-      })
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(400);
-    expect(payload.message).toContain("상품");
-    expect(verifyAppleTransactionMock).not.toHaveBeenCalled();
+  it.each([
+    ["other owner", { owner: "another-user" }, 404],
+    ["free draft", { photo: "" }, 409],
+    ["foreign photo", { photo: "another-user/main.jpg" }, 400]
+  ] as const)("rejects a %s before the provider operation", async (_label, options, code) => {
+    const rpc = useInvitation(options);
+    expect((await POST(request())).status).toBe(code);
+    expect(verifyApple).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("rejects non-json verification requests", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(createAdminDouble().client);
-
-    const response = await POST(createTextRequest());
-    const payload = await response.json();
-
-    expect(response.status).toBe(415);
-    expect(payload.message).toContain("JSON");
+  it("requires a bounded quota before contacting the provider", async () => {
+    const rpc = useInvitation();
+    consumeRateLimit.mockResolvedValue({ ok: false });
+    expect((await POST(request())).status).toBe(503);
+    expect(verifyApple).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("rejects malformed verification payloads before store calls", async () => {
-    createSupabaseAdminClientMock.mockReturnValue(createAdminDouble().client);
-    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "apple_iap"
-      })
-    );
-
-    expect(response.status).toBe(400);
-    expect(verifyAppleTransactionMock).not.toHaveBeenCalled();
+  it("refuses a receipt already bound to other publication state", async () => {
+    useInvitation({ result: "receipt_unavailable" });
+    expect((await POST(request())).status).toBe(409);
   });
 
-  it("reuses an existing verified payment for the same purchase token", async () => {
-    const admin = createAdminDouble({ existingPayment: true });
-    createSupabaseAdminClientMock.mockReturnValue(admin.client);
-    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
-
-    const response = await POST(
-      createRequest({
-        invitationId: "invitation-1",
-        provider: "apple_iap",
-        productId: "publish.credit.ios",
-        transactionId: "tx-1",
-        environment: "sandbox"
-      })
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(admin.state.paymentInserts).toHaveLength(0);
-    expect(payload.success).toBe(true);
+  it("fails fast for unapproved products, invalid body, and other content types", async () => {
+    useInvitation();
+    expect((await POST(request({ productId: "unapproved" }))).status).toBe(400);
+    expect((await POST(request({ invitationId: "" }))).status).toBe(400);
+    expect((await POST(request({}, false))).status).toBe(415);
+    expect(verifyApple).not.toHaveBeenCalled();
   });
 });

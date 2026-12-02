@@ -128,6 +128,8 @@ async function loadPublishedInvitation(slug: string) {
     .select("*")
     .eq("slug", slug)
     .eq("status", "published")
+    .eq("publication_environment", "production")
+    .is("archived_at", null)
     .maybeSingle();
 
   return {

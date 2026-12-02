@@ -57,7 +57,9 @@ async function getGooglePlayAccessToken() {
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion: `${encodedHeader}.${encodedPayload}.${toBase64Url(signature)}`
     }),
-    cache: "no-store"
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000)
   });
 
   const json = (await response.json().catch(() => ({}))) as { access_token?: string; error_description?: string };
@@ -79,11 +81,14 @@ export async function verifyGooglePlayPurchase(options: { productId: string; pur
     headers: {
       Authorization: `Bearer ${accessToken}`
     },
-    cache: "no-store"
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000)
   });
 
   const json = (await response.json().catch(() => ({}))) as {
     purchaseState?: number;
+    purchaseType?: number;
     acknowledgementState?: number;
     consumptionState?: number;
     orderId?: string;
@@ -108,7 +113,12 @@ export async function verifyGooglePlayPurchase(options: { productId: string; pur
     throw new Error("Google Play 구매 상태가 완료 상태가 아닙니다.");
   }
 
+  if (json.purchaseType === 0) {
+    throw new Error("Google Play 테스트 구매에는 운영 발행권을 부여할 수 없습니다.");
+  }
+
   return {
+    environment: "production" as const,
     productId: json.productId ?? options.productId,
     purchaseToken: json.purchaseToken ?? options.purchaseToken,
     purchaseState: json.purchaseState,

@@ -7,7 +7,36 @@
     "packages/*"
   ],
   "overrides": {
-    "@xmldom/xmldom": "0.8.12"
+    "@xmldom/xmldom": "0.8.15",
+    "brace-expansion@<2": "1.1.22",
+    "cross-spawn@>=7 <7.1.0": "7.1.0",
+    "js-yaml@>=4 <4.3.2": "4.3.2",
+    "minimatch@>=7 <11.0.8": "11.0.10",
+    "source-map-js@<1.2.2": "1.2.2",
+    "nanoid@>=3 <3.3.18": "3.3.18",
+    "browserslist@<4.28.7": "4.29.6",
+    "baseline-browser-mapping@<2.11.0": "2.11.41",
+    "ws@>=8 <8.23.0": "8.23.1",
+    "sharp@<0.35.5": "0.35.6",
+    "electron-to-chromium": "1.5.496",
+    "@babel/core@>=7 <7.29.6": "7.29.6",
+    "@humanfs/node@<0.16.8": "0.16.8",
+    "brace-expansion@>=3 <5.0.12": "5.1.2",
+    "esbuild@>=0.27.3 <0.28.1": "0.28.1",
+    "glob@>=9 <14.0.6": "14.0.7",
+    "js-yaml@>=3 <3.15.2": "3.15.2",
+    "postcss": "$postcss",
+    "tinypool@<2.1.2": "2.2.0",
+    "uuid@>=10 <11.1.1": "11.1.1",
+    "ws@>=7 <7.5.14": "7.5.14",
+    "compression": "1.8.2",
+    "decode-uri-component": "0.5.1",
+    "node-forge": "1.4.4",
+    "shell-quote": "1.12.0",
+    "terser": "5.51.3",
+    "@expo/cli": {
+      "zod": "$zod"
+    }
   },
   "scripts": {
     "dev": "next dev",
@@ -24,11 +53,11 @@
     "@supabase/supabase-js": "^2.49.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.475.0",
-    "next": "^16.1.6",
+    "next": "16.4.6",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "tailwind-merge": "^2.6.0",
-    "zod": "^3.24.2"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.0",
@@ -39,11 +68,11 @@
     "@types/react-dom": "^19.0.4",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.21.0",
-    "eslint-config-next": "^16.1.6",
+    "eslint-config-next": "16.4.6",
     "jsdom": "^26.0.0",
-    "postcss": "^8.5.3",
+    "postcss": "8.5.34",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.8.2",
-    "vitest": "^3.0.8"
+    "vitest": "4.1.12"
   }
 }

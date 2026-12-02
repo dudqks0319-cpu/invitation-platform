@@ -52,6 +52,7 @@ function createAdminClient(pricey = false) {
           eq() {
             return this;
           },
+          is() { return this; },
           async maybeSingle() {
             return {
               data: {
@@ -59,19 +60,27 @@ function createAdminClient(pricey = false) {
                 slug: "invite-123",
                 title: "초대장",
                 user_id: "user-1",
-                payload: pricey
-                  ? { mainImageUrl: "https://example.com/a.jpg" }
-                  : {},
-                status: "draft"
+                payload: {
+                  title: "Wedding",
+                  venueName: "Hall",
+                  venueAddress: "Seoul",
+                  eventDateTime: "2026-12-02",
+                  brideName: "Bride",
+                  groomName: "Groom",
+                  ...(pricey ? { mainImageUrl: "https://example.com/a.jpg" } : {})
+                },
+                status: "draft",
+                updated_at: "2026-12-02T00:00:00Z"
               },
               error: null
             };
           },
           update() {
             return {
-              eq() {
-                return Promise.resolve({ error: null });
-              }
+              eq() { return this; },
+              is() { return this; },
+              select() { return this; },
+              async maybeSingle() { return { data: { id: "invitation-1" }, error: null }; }
             };
           }
         };
