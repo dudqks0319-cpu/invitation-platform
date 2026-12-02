@@ -43,6 +43,7 @@ describe("invitation payload helpers", () => {
 
   it("formats event dates in a deterministic 24-hour Korean label", () => {
     expect(formatEventDateTime("2026-04-12T14:00")).toBe("2026년 4월 12일 일 14:00");
+    expect(formatEventDateTime("2026-04-12T05:00:00Z")).toBe("2026년 4월 12일 일 14:00");
   });
 
   it("formats timestamps without client/server locale drift", () => {
