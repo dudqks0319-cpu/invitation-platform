@@ -7,6 +7,7 @@ import {
 } from "@/lib/env";
 import { verifyAppleTransaction } from "@/lib/payments/apple-store";
 import { verifyGooglePlayPurchase } from "@/lib/payments/google-play";
+import { isAppleEnvironmentAllowed } from "@/lib/payments/store-environment";
 import { getInvitationPricing } from "@/lib/payments/pricing";
 import {
   getStoreProviderReference,
@@ -136,8 +137,7 @@ export async function POST(request: Request) {
     try {
       verification = await verifyAppleTransaction({
         transactionId: body.transactionId ?? "",
-        productId: body.productId,
-        environment: body.environment
+        productId: body.productId
       }) as Record<string, unknown>;
     } catch (error) {
       return NextResponse.json(
@@ -167,13 +167,21 @@ export async function POST(request: Request) {
     }
   }
 
+  if (body.provider === "apple_iap" && !isAppleEnvironmentAllowed(verification.environment, user.id)) {
+    return NextResponse.json(
+      { success: false, message: "테스트 결제는 승인된 테스트 계정에서만 발행할 수 있습니다." },
+      { status: 403 }
+    );
+  }
+
   const sanitizedVerification = sanitizeStoreVerification(body.provider, verification);
   const providerReference = getStoreProviderReference(body.provider, verification);
   const buyerName =
     (typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name) ||
     user.email ||
     "앱 사용자";
-  const providerOrderId = `${body.provider}:${providerReference || body.productId}`;
+  const storeEnvironment = body.provider === "apple_iap" && verification.environment === "sandbox" ? "sandbox:" : "";
+  const providerOrderId = `${body.provider}:${storeEnvironment}${providerReference || body.productId}`;
 
   const { data: existingPayment } = await admin
     .from("payments")
@@ -186,6 +194,13 @@ export async function POST(request: Request) {
     (existingPayment.user_id !== user.id || existingPayment.invitation_id !== invitation.id)
   ) {
     return NextResponse.json({ success: false, message: "이미 다른 발행에 사용된 스토어 결제입니다." }, { status: 409 });
+  }
+
+  if (existingPayment && existingPayment.status !== "paid") {
+    return NextResponse.json(
+      { success: false, message: "환불 또는 취소 처리된 결제는 발행에 다시 사용할 수 없습니다." },
+      { status: 409 }
+    );
   }
 
   const payment = existingPayment
@@ -249,3 +264,4 @@ export async function POST(request: Request) {
     verification: sanitizedVerification
   });
 }
+

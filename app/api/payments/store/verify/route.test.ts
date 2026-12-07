@@ -85,6 +85,7 @@ function createAuthClient(userId: string | null) {
 
 function createAdminDouble(options?: {
   existingPayment?: boolean;
+  paymentStatus?: string;
   invitationUserId?: string;
   pricey?: boolean;
 }) {
@@ -165,7 +166,8 @@ function createAdminDouble(options?: {
                   id: "payment-existing",
                   invitation_id: "invitation-1",
                   user_id: invitationUserId,
-                  provider_order_id: "apple_iap:tx-1"
+                  provider_order_id: "apple_iap:tx-1",
+                  status: options?.paymentStatus ?? "paid"
                 },
                 error: null
               };
@@ -218,11 +220,14 @@ function createAdminDouble(options?: {
 describe("POST /api/payments/store/verify", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env.APPLE_ALLOW_SANDBOX_PURCHASES;
+    delete process.env.APPLE_SANDBOX_TEST_USER_IDS;
     createClientMock.mockReturnValue(createAuthClient("user-1"));
     isAppleStoreVerificationEnabledMock.mockReturnValue(false);
     isGooglePlayVerificationEnabledMock.mockReturnValue(false);
     verifyAppleTransactionMock.mockResolvedValue({
       transactionId: "tx-1",
+      environment: "production",
       productId: "publish.credit.ios"
     });
     verifyGooglePlayPurchaseMock.mockResolvedValue({
@@ -270,21 +275,20 @@ describe("POST /api/payments/store/verify", () => {
     expect(response.status).toBe(200);
     expect(verifyAppleTransactionMock).toHaveBeenCalledWith({
       transactionId: "tx-1",
-      productId: "publish.credit.ios",
-      environment: "sandbox"
+      productId: "publish.credit.ios"
     });
     expect(admin.state.paymentInserts).toHaveLength(1);
     expect(admin.state.paymentInserts[0]?.provider_order_id).toBe("apple_iap:tx-1");
     expect(admin.state.paymentInserts[0]?.ready_payload).toEqual({
       bundleId: null,
-      environment: null,
+      environment: "production",
       originalTransactionId: null,
       productId: "publish.credit.ios",
       transactionId: "tx-1"
     });
     expect(admin.state.auditInserts[0]?.response_payload).toEqual({
       bundleId: null,
-      environment: null,
+      environment: "production",
       originalTransactionId: null,
       productId: "publish.credit.ios",
       transactionId: "tx-1"
@@ -408,4 +412,38 @@ describe("POST /api/payments/store/verify", () => {
     expect(admin.state.paymentInserts).toHaveLength(0);
     expect(payload.success).toBe(true);
   });
+  it("denies sandbox publishing for ordinary users even when the client claims production", async () => {
+    const admin = createAdminDouble();
+    createSupabaseAdminClientMock.mockReturnValue(admin.client);
+    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
+    verifyAppleTransactionMock.mockResolvedValue({ transactionId: "tx-1", productId: "publish.credit.ios", environment: "sandbox" });
+    const response = await POST(createRequest({ invitationId: "invitation-1", provider: "apple_iap", productId: "publish.credit.ios", transactionId: "tx-1", environment: "production" }));
+    expect(response.status).toBe(403);
+    expect(admin.state.paymentInserts).toHaveLength(0);
+    expect(admin.state.invitationUpdates).toHaveLength(0);
+  });
+
+  it("allows a server-approved TestFlight tester and isolates its transaction key", async () => {
+    process.env.APPLE_ALLOW_SANDBOX_PURCHASES = "true";
+    process.env.APPLE_SANDBOX_TEST_USER_IDS = "user-1";
+    const admin = createAdminDouble();
+    createSupabaseAdminClientMock.mockReturnValue(admin.client);
+    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
+    verifyAppleTransactionMock.mockResolvedValue({ transactionId: "tx-1", productId: "publish.credit.ios", environment: "sandbox" });
+    const response = await POST(createRequest({ invitationId: "invitation-1", provider: "apple_iap", productId: "publish.credit.ios", transactionId: "tx-1" }));
+    expect(response.status).toBe(200);
+    expect(admin.state.paymentInserts[0]?.provider_order_id).toBe("apple_iap:sandbox:tx-1");
+  });
+
+  it("does not restore an existing refunded payment", async () => {
+    const admin = createAdminDouble({ existingPayment: true, paymentStatus: "refunded" });
+    createSupabaseAdminClientMock.mockReturnValue(admin.client);
+    isAppleStoreVerificationEnabledMock.mockReturnValue(true);
+    const response = await POST(createRequest({ invitationId: "invitation-1", provider: "apple_iap", productId: "publish.credit.ios", transactionId: "tx-1" }));
+    expect(response.status).toBe(409);
+    expect(admin.state.paymentInserts).toHaveLength(0);
+    expect(admin.state.invitationUpdates).toHaveLength(0);
+  });
+
 });
+

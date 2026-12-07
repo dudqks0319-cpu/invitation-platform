@@ -1,13 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyInvitationDraft } from "./invitation-shared";
 import { getPublishAccess } from "./publish-access";
 import { getMobileInvitationPricing } from "./payments/pricing";
 
 const fromMock = vi.fn();
+const getSessionMock = vi.fn();
 
 vi.mock("./supabase", () => ({
   supabase: {
-    from: fromMock
+    from: fromMock,
+    auth: { getSession: getSessionMock }
   }
 }));
 
@@ -20,8 +22,10 @@ function createPayload() {
 }
 
 describe("mobile publish pricing gate", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     fromMock.mockReset();
+    getSessionMock.mockResolvedValue({ data: { session: { access_token: "mobile-token" } } });
   });
 
   it("still requires core fields before direct publish even when pricing is free", () => {
@@ -67,4 +71,32 @@ describe("mobile publish pricing gate", () => {
     );
     expect(fromMock).not.toHaveBeenCalled();
   });
+  it("saves a free published invitation through the authenticated server API", async () => {
+    const { saveDraftToSupabase } = await import("./invitations");
+    const draft = createEmptyInvitationDraft("owner-1");
+    draft.payload.title = "우리 결혼합니다";
+    draft.payload.eventDateTime = "2026-05-23T14:00";
+    draft.payload.venueName = "더파인 웨딩홀";
+    draft.payload.venueAddress = "서울 강남구";
+    draft.payload.eventData.groom.name = "민준";
+    draft.payload.eventData.bride.name = "수아";
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, invitation: { id: "saved-id", slug: "saved-slug", status: "published" } }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await saveDraftToSupabase(draft, "owner-1", "published");
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("/api/invitations/save");
+    expect(fetchMock.mock.calls[0]?.[1].headers.Authorization).toBe("Bearer mobile-token");
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({ status: "published", payload: { groomName: "민준" } });
+    expect(result.serverId).toBe("saved-id");
+    expect(result.publicUrl).toContain("saved-slug");
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps server save failures visible instead of writing directly around the guard", async () => {
+    const { saveDraftToSupabase } = await import("./invitations");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, json: async () => ({ success: false, message: "동시 수정 충돌" }) }));
+    await expect(saveDraftToSupabase(createEmptyInvitationDraft("owner-1"), "owner-1")).rejects.toThrow("동시 수정 충돌");
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
 });
+

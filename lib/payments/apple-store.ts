@@ -72,7 +72,7 @@ async function requestAppleTransaction(transactionId: string, environment: Apple
       ? "https://api.storekit-sandbox.itunes.apple.com"
       : "https://api.storekit.itunes.apple.com";
 
-  const response = await fetch(`${baseUrl}/inApps/v1/transactions/${transactionId}`, {
+  const response = await fetch(`${baseUrl}/inApps/v1/transactions/${encodeURIComponent(transactionId)}`, {
     headers: {
       Authorization: `Bearer ${token}`
     },
@@ -94,9 +94,10 @@ async function requestAppleTransaction(transactionId: string, environment: Apple
 export async function verifyAppleTransaction(options: {
   transactionId: string;
   productId: string;
-  environment?: AppleEnvironment;
 }) {
-  const attempts = options.environment ? [options.environment] : (["sandbox", "production"] as AppleEnvironment[]);
+  // TestFlight release builds also buy in sandbox. Resolve the transaction on
+  // the server instead of trusting a client build flag or environment hint.
+  const attempts: AppleEnvironment[] = ["production", "sandbox"];
   let lastError = "Apple transaction 조회에 실패했습니다.";
 
   for (const environment of attempts) {
@@ -104,7 +105,8 @@ export async function verifyAppleTransaction(options: {
 
     if (!result.ok) {
       lastError = result.json.errorMessage || `Apple transaction 조회 실패 (${result.status})`;
-      continue;
+      if (environment === "production" && result.status === 404) continue;
+      throw new Error(lastError);
     }
 
     if (!result.json.signedTransactionInfo) {
@@ -113,6 +115,18 @@ export async function verifyAppleTransaction(options: {
     }
 
     const payload = decodeAppleSignedPayload(result.json.signedTransactionInfo);
+
+    if (payload.revocationDate != null || payload.revocationReason != null) {
+      throw new Error("환불되거나 철회된 Apple 결제는 발행에 사용할 수 없습니다.");
+    }
+
+    if (String(payload.transactionId ?? "") !== options.transactionId) {
+      throw new Error("Apple transaction ID가 요청과 일치하지 않습니다.");
+    }
+
+    if (payload.environment?.toLowerCase() !== environment) {
+      throw new Error("Apple transaction의 검증 환경이 일치하지 않습니다.");
+    }
 
     if (payload.productId !== options.productId) {
       throw new Error("Apple transaction의 상품 ID가 요청과 일치하지 않습니다.");
@@ -134,3 +148,4 @@ export async function verifyAppleTransaction(options: {
 
   throw new Error(lastError);
 }
+
