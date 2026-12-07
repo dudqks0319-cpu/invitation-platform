@@ -608,28 +608,21 @@ export function BuilderStudio({
         return nextMeta;
       }
 
-      const invitationInput = {
-        user_id: userId,
-        slug: nextSlug,
-        title: nextPayload.title,
-        category: nextPayload.category,
-        template_id: nextPayload.templateId,
-        status,
-        payload: nextPayload,
-        repurchase_required: hasRestrictedPaidChanges,
-        paid_payload_snapshot: paidSnapshotRef.current,
-        published_at: status === "published" ? new Date().toISOString() : null
-      };
-
-      const query = meta.id
-        ? supabase.from("invitations").update(invitationInput).eq("id", meta.id).select().single()
-        : supabase.from("invitations").insert(invitationInput).select().single();
-
-      const { data, error } = await query;
-
-      if (error) {
-        throw new Error("초대장을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      const response = await fetch("/api/invitations/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(meta.id ? { invitationId: meta.id } : {}),
+          slug: nextSlug,
+          status,
+          payload: nextPayload
+        })
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.invitation) {
+        throw new Error(result.message || "초대장을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.");
       }
+      const data = result.invitation;
 
       const savedMeta = {
         id: data.id,
@@ -1123,3 +1116,4 @@ export function BuilderStudio({
     </div>
   );
 }
+

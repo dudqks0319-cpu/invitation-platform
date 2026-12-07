@@ -109,8 +109,7 @@ export function useStorePurchase(options: StorePurchaseOptions = {}) {
           purchaseToken: purchase.purchaseToken ?? undefined,
           transactionId: purchase.transactionId,
           transactionReceipt: purchase.transactionReceipt ?? undefined
-        },
-        environment: provider === "apple_iap" ? (__DEV__ ? "sandbox" : "production") : undefined
+        }
       });
 
       const response = await fetch(`${getInviteHubBaseUrl()}/api/payments/store/verify`, {
@@ -253,3 +252,4 @@ export function useStorePurchase(options: StorePurchaseOptions = {}) {
     purchase
   };
 }
+

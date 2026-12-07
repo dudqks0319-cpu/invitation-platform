@@ -263,37 +263,40 @@ export async function saveDraftToSupabase(
     }
   }
 
-  const row = {
-    user_id: userId,
-    slug,
-    title: normalizedPayload.title || "결혼식 초대장",
-    category: "wedding",
-    template_id: normalizedPayload.templateId,
-    status,
-    payload: {
-      ...(draft.sourcePayload ?? {}),
-      ...toLegacyInvitationPayload(normalizedPayload),
-      mainImagePath,
-      backgroundImagePath,
-      galleryImagePaths
-    },
-    published_at: status === "published" ? new Date().toISOString() : null
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) throw new Error("로그인 후 초대장을 저장할 수 있습니다.");
+  const response = await fetch(`${getInviteHubBaseUrl()}/api/invitations/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      ...(draft.serverId ? { invitationId: draft.serverId } : {}),
+      slug,
+      status,
+      payload: {
+        ...(draft.sourcePayload ?? {}),
+        ...toLegacyInvitationPayload(normalizedPayload),
+        mainImagePath,
+        backgroundImagePath,
+        galleryImagePaths
+      }
+    })
+  });
+  const result = (await response.json()) as {
+    success?: boolean;
+    message?: string;
+    invitation?: { id: string; slug: string; status: string };
   };
-
-  const query = draft.serverId
-    ? supabase.from("invitations").update(row).eq("id", draft.serverId).select().single()
-    : supabase.from("invitations").insert(row).select().single();
-
-  const { data, error } = await query;
-  if (error || !data) {
-    throw new Error(error?.message || "서버 저장에 실패했습니다.");
+  if (!response.ok || !result.success || !result.invitation) {
+    throw new Error(result.message || "서버 저장에 실패했습니다.");
   }
+  const data = result.invitation;
 
   return {
     payload: normalizedPayload,
     pendingPhotos: [],
-    publicUrl: getPublicInvitationUrl(slug),
-    serverId: data.id as string
+    publicUrl: getPublicInvitationUrl(data.slug),
+    serverId: data.id
   };
 }
 
@@ -584,3 +587,4 @@ export async function deleteRemoteInvitation(serverId: string, userId: string) {
     throw new Error(error.message);
   }
 }
+
